@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PROG="ci/run-tests.sh"
-GO_TOOLCHAIN=go1.26.11
+GO_TOOLCHAIN=go1.27.5
 MACHINE="${CI_MACHINE:-masdetta-ci}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

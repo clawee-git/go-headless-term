@@ -178,12 +178,12 @@ test_launch_pins_the_toolchain_and_checks_it() {
     f="$(launch_call)"
     [ -n "$f" ] || { fail $t "no launch command was sent (exit $RC)"; return; }
     script="${f%.ssh}.stdin"
-    grep -q 'export GOTOOLCHAIN=go1.26.11 ' "$script" || { fail $t "the launch does not export GOTOOLCHAIN=go1.26.11: $(grep GOTOOLCHAIN "$script")"; return; }
+    grep -q 'export GOTOOLCHAIN=go1.27.5 ' "$script" || { fail $t "the launch does not export GOTOOLCHAIN=go1.27.5: $(grep GOTOOLCHAIN "$script")"; return; }
     if grep -q 'GOTOOLCHAIN=auto' "$script"; then fail $t "the launch still exports GOTOOLCHAIN=auto"; return; fi
     grep -q 'GOPROXY=off go version' "$script" || { fail $t "the launch does not print go version offline"; return; }
-    check="$(grep -n -F "grep -q '^go version go1.26.11 '" "$script" | head -1 | cut -d: -f1)"
+    check="$(grep -n -F "grep -q '^go version go1.27.5 '" "$script" | head -1 | cut -d: -f1)"
     first="$(grep -n -E '(^| )go (build|test) ' "$script" | head -1 | cut -d: -f1)"
-    [ -n "$check" ] || { fail $t "the launch does not refuse a go version other than go1.26.11"; return; }
+    [ -n "$check" ] || { fail $t "the launch does not refuse a go version other than go1.27.5"; return; }
     [ -n "$first" ] && [ "$check" -lt "$first" ] || { fail $t "the version check does not precede the first go build or go test"; return; }
     pass $t
 }
