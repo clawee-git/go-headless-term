@@ -18,13 +18,8 @@ RUN_DIR="$REMOTE_DIR.run"
 RUN_BASE="$RUN_DIR/run"
 
 CI_LOCK_PRODUCT=clawee-go-headless-term
-CI_LOCK_BIN=/usr/local/bin/ci-lock
 SUITE_BOUND_S=600
 LOCK_PROJECT="${CLAWEE_CI_LOCK_PROJECT:-$(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)}"
-LOCK_SESSION="${CLAWEE_CI_LOCK_SESSION:-unrecorded}"
-POLL_S="${CLAWEE_CI_POLL_S:-3}"
-FOLLOW_MAX_MISSES="${CLAWEE_CI_FOLLOW_MAX_MISSES:-40}"
-DEAD_POLLS=3
 
 EVIDENCE=0
 ARTIFACTS_DIR=""
@@ -32,13 +27,11 @@ SHUFFLE=0
 REPEAT=1
 PACKAGES=(./...)
 TREE_TOUCHED=0
-LOCK_EXIT=""
 WS_DIRS=()
 WS_MODULES=()
 WS_DESTS=()
 WS_SEED_DESTS=()
 WS_RSYNC_PATHS=()
-FOLLOW_OUTCOME=""
 
 IFS= read -r -d '' USAGE_TEXT <<'USAGE' || true
 Usage:
@@ -71,32 +64,26 @@ Environment:
                                 seeded from the seed (rsync --copy-dest: own
                                 files), and removes it when it ends
   CLAWEE_CI_LOCK_PROJECT        project recorded on the lock (default: the branch)
-  CLAWEE_CI_LOCK_SESSION        session recorded on the lock (default: unrecorded)
-  CLAWEE_CI_POLL_S              seconds between log polls (default 3)
-  CLAWEE_CI_FOLLOW_MAX_MISSES   failed polls in a row before following gives up (default 40)
-The two numbers must be whole numbers of at least 1; anything else is a
-usage error before the machine is contacted.
 
-The CI lock: the suite runs on the machine under
-  ci-lock run clawee-go-headless-term --timeout 600 --project <p> --session <s> -- …
-which holds the clawee-go-headless-term product lock and a shared hold on
-clawee for as long as the run's processes live. A held lock is waited on, up
-to the suite bound (go test's default -timeout, 600s); ci-lock's waiting and
-acquired lines are in the followed log, and `ci-lock status
-clawee-go-headless-term` on the machine names the holder. Other Clawee
-products run beside it. The run gets its own user scope where the machine's
-user manager runs; its end stops the group and the scope, then kills (TERM,
-then KILL) every process still carrying CLAWEE_CI_RUN_ID=<run id>.
+The CI lock is taken on this Mac, and the suite runs attached over ssh:
+  helmee ci lock clawee-go-headless-term --box <machine> --timeout 600
+    --project <p> --session <run id> -- <remote command>
+holds the clawee-go-headless-term product lock and a shared hold on clawee for
+as long as the run lives. A held lock is waited on, up to the suite bound (go
+test's default -timeout, 600s), and `helmee ci lock status --box <machine>`
+names the holder. Other Clawee products run beside it. The machine exports
+CI_RUN_ID=<run id> to the run; when the run ends or this script is
+interrupted, helmee stops the remote process group and every process carrying
+that id, then releases the lock.
 
 Exit status (a closed stderr never changes it):
   0        the build and every test passed
   1        the build or a test failed (any non-zero status from go is reported
            as 1, so 2 and 75 below always mean this script), or the machine
            could not be reached, the tree not synced, clawee-go-headless-term
-           not provisioned on the machine (the operator runs `ci-lock
-           install`), the run ended without a status, or its evidence could
-           not be copied home — or the suite passed but its stop could not be
-           confirmed (the check command is on stderr)
+           not provisioned for the machine on this Mac (`helmee ci lock
+           install --box <machine>`), helmee ci lock failed before the suite
+           started, or its evidence could not be copied home
   2        usage error, refused before any contact: bad option, option after
            packages, existing --artifacts directory, bad environment value
            (CLAWEE_CI_DIR outside /tmp/clawee-ght-<name>, or a <name> ending
@@ -106,12 +93,12 @@ Exit status (a closed stderr never changes it):
   75       the clawee-go-headless-term lock was not acquired within the suite
            bound
   130/143/129  interrupted by INT/TERM/HUP; 141  stdout closed with SIGPIPE.
-           The run is stopped first. While the run is followed (the wait for
-           the lock included) a signal is acted on at once, also when it is
-           sent to this script's pid alone. These remote steps are bounded and
-           finish before the signal is acted on: the probe, the stale-tree
-           cleanup, the sync, the launch and the evidence copy-back. The stop
-           that follows the signal can itself take up to about 35 s.
+           The run is stopped first. During the locked run (the wait for the
+           lock included) a signal is acted on at once, also when it is sent
+           to this script's pid alone: the locked run is sent TERM and waited
+           for. These remote steps are bounded and finish before the signal is
+           acted on: the probe, the stale-tree cleanup, the sync, the staging
+           of the run script and the evidence copy-back.
 Once the teardown (stop, then the tree's removal) has begun, further signals
 are ignored and the exit is the run's own status: a signal replaces the run's
 status only when it lands before the teardown, the copy-back included.
@@ -226,17 +213,6 @@ check_derived_paths() {
         esac
         case "$p" in
             *..*) usage_error "derived remote path holds '..', which the machine refuses: '$p'" ;;
-        esac
-    done
-}
-
-check_numeric_env() {
-    local pair name value
-    for pair in "CLAWEE_CI_POLL_S=$POLL_S" "CLAWEE_CI_FOLLOW_MAX_MISSES=$FOLLOW_MAX_MISSES"; do
-        name="${pair%%=*}"
-        value="${pair#*=}"
-        case "$value" in
-            '' | 0* | *[!0-9]*) usage_error "$name must be a whole number of at least 1: '$value'" ;;
         esac
     done
 }
@@ -413,100 +389,33 @@ evidence_summary_cmd() {
     printf 'else\necho "=== no coverage profile"; [ $rc -ne 0 ] || rc=1\nfi\n'
 }
 
-launch() {
-    printf '%s\n' "$SUITE_SCRIPT" | remote_stdin "$LAUNCH_CMD"
-}
-
-LOCKED_RUN="$CI_LOCK_BIN run $CI_LOCK_PRODUCT --timeout $SUITE_BOUND_S --project \"\$1\" --session \"\$2\" -- bash \"\$3/run.sh\"; c=\$?; [ -f \"\$3/run.rc\" ] || [ -f \"\$3/started\" ] || { echo \"\$c\" > \"\$3/lock_rc.tmp\" && mv -- \"\$3/lock_rc.tmp\" \"\$3/lock_rc\"; }; exit \$c"
 EMPTY_ID_REFUSAL='[ -n "$id" ] || { echo "ci/run-tests.sh: refusing to act on an empty run id" >&2; exit 5; }; '
-LAUNCH_BODY='
-            rm -rf -- "$run" && mkdir -m 700 "$run" && echo "$id" > "$run/id" || exit 1
-            cat > "$run/run.sh" || exit 1
-            export CLAWEE_CI_RUN_ID="$id"
-            scope=""
-            case "$(systemctl --user is-system-running 2>/dev/null)" in
-                running | degraded) command -v systemd-run >/dev/null && scope="clawee-go-headless-term-run-$id.scope" ;;
-            esac
-            printf "%s\n" "$scope" > "$run/scope"
-            setsid nohup ${scope:+systemd-run --user --scope --quiet --collect --unit="$scope" --} bash -c "$locked" ci-lock-run "$project" "$session" "$run" > "$run/run.log" 2>&1 < /dev/null &
-            echo $! > "$run/run.pid"'
 
-poll_cmd() {
-    printf 'run=%q off=%q; ' "$RUN_DIR" "$1"
-    printf '%s' 'alive=dead; [ -f "$run/run.pid" ] && kill -0 "$(cat "$run/run.pid")" 2>/dev/null && alive=alive; '
-    printf '%s' 'rc=$(cat "$run/run.rc" 2>/dev/null); [ -n "$rc" ] || { [ -f "$run/lock_rc" ] && rc="lock$(cat "$run/lock_rc")"; }; '
-    printf '%s' 'size=$(stat -c %s "$run/run.log" 2>/dev/null || echo 0); '
-    printf '%s' 'echo "$alive $rc $size"; tail -c +$((off + 1)) "$run/run.log" 2>/dev/null | head -c $((size - off)); printf .'
+stage() {
+    printf '%s\n' "$SUITE_SCRIPT" | remote_stdin "$STAGE_CMD"
 }
 
-follow() {
-    local offset=0 misses=0 dead=0 out header alive rc size cmd polled
-    while :; do
-        cmd="$(poll_cmd "$offset")"
-        ssh -n "${SSH_OPTS[@]}" "$MACHINE" "$cmd" >"$POLL_OUT" 2>/dev/null & FOLLOW_CHILD=$!
-        polled=0; wait "$FOLLOW_CHILD" || polled=$?
-        FOLLOW_CHILD=""
-        if [ "$polled" = 0 ] && out="$(cat "$POLL_OUT")"; then
-            misses=0
-            header="${out%%$'\n'*}"
-            out="${out#*$'\n'}"
-            emit "${out%.}"
-            read -r alive rc size <<<"$header"
-            if [ -z "$size" ]; then size="$rc"; rc=""; fi
-            offset="$size"
-            case "$rc" in lock*) FOLLOW_OUTCOME=lock; LOCK_EXIT="${rc#lock}"; return 1 ;; esac
-            if [ -n "$rc" ]; then FOLLOW_OUTCOME=status; return "$rc"; fi
-            if [ "$alive" = dead ]; then dead=$((dead + 1)); else dead=0; fi
-            if [ "$dead" -ge "$DEAD_POLLS" ]; then
-                warn "the runner on $MACHINE is gone and wrote no status — killed? log $RUN_BASE.log"
-                FOLLOW_OUTCOME=dead; return 1
-            fi
-        else
-            misses=$((misses + 1))
-            warn "lost contact with $MACHINE (poll $misses) — the run continues there"
-            if [ "$misses" -ge "$FOLLOW_MAX_MISSES" ]; then
-                warn "giving up following; log $MACHINE:$RUN_BASE.log"
-                FOLLOW_OUTCOME=lost; return 1
-            fi
-        fi
-        sleep "$POLL_S" & FOLLOW_CHILD=$!
-        wait "$FOLLOW_CHILD" || true
-        FOLLOW_CHILD=""
-    done
+locked_run() {
+    local cmd rc=0
+    cmd="umask 002; cd $(printf %q "$RUN_DIR") && exec bash run.sh 2>&1"
+    echo >/dev/null
+    helmee ci lock "$CI_LOCK_PRODUCT" --box "$MACHINE" --timeout "$SUITE_BOUND_S" \
+        --project "$LOCK_PROJECT" --session "$RUN_ID" -- "$cmd" &
+    LOCK_CHILD=$!
+    wait "$LOCK_CHILD" || rc=$?
+    LOCK_CHILD=""
+    return "$rc"
 }
 
-stop_runner_cmd() {
-    remote_guard "$RUN_DIR" "$REMOTE_PREFIX?*"
-    printf 'run=%q id=%q; %s' "$RUN_DIR" "$RUN_ID" "$EMPTY_ID_REFUSAL"
-    printf '%s' '
-proc=/proc
-survivors() { grep -lzxF -- "CLAWEE_CI_RUN_ID=$id" "$proc"/[0-9]*/environ 2>/dev/null | sed "s|^$proc/||; s|/environ\$||" | grep -vx "$$"; }
-unconfirmed=0
-if grep -qxF -- "$id" "$run/id" 2>/dev/null; then
-    pg=$(cat "$run/run.pid" 2>/dev/null)
-    case "$pg" in "" | 0* | *[!0-9]* | 1) pg="" ;; esac
-    if [ -n "$pg" ]; then
-        pgrep -g "$pg" >/dev/null; r=$?
-        if [ "$r" -eq 0 ]; then
-            echo "ci/run-tests.sh: stopping the run on the machine (process group $pg)"
-            kill -TERM -- "-$pg" 2>/dev/null
-            for i in $(seq 1 20); do pgrep -g "$pg" >/dev/null; r=$?; [ "$r" -eq 0 ] || break; sleep 1; done
-            if [ "$r" -eq 0 ]; then kill -KILL -- "-$pg" 2>/dev/null; sleep 1; pgrep -g "$pg" >/dev/null; r=$?; fi
-        fi
-        [ "$r" -eq 1 ] || { echo "ci/run-tests.sh: process group $pg is not confirmed gone (pgrep $r)"; unconfirmed=1; }
-    fi
-    unit=$(cat "$run/scope" 2>/dev/null)
-    [ "$unit" != "clawee-go-headless-term-run-$id.scope" ] || systemctl --user stop "$unit" 2>/dev/null
-fi
-left=$(survivors)
-[ -n "$left" ] || exit "$unconfirmed"
-for p in $left; do echo "ci/run-tests.sh: survivor of run $id outside its group: pid $p $(tr "\0" " " < "$proc/$p/cmdline" 2>/dev/null)"; done
-kill -TERM $left 2>/dev/null
-for i in $(seq 1 10); do left=$(survivors); [ -n "$left" ] || break; sleep 1; done
-if [ -n "$left" ]; then kill -KILL $left 2>/dev/null; sleep 1; left=$(survivors); fi
-[ -z "$left" ] || { echo "ci/run-tests.sh: run $id still has processes after KILL: $left"; exit 1; }
-echo "ci/run-tests.sh: killed the survivors of run $id (TERM, then KILL after 10s)"
-exit "$unconfirmed"'
+stop_locked_run() {
+    [ -n "${LOCK_CHILD:-}" ] || return 0
+    kill -TERM "$LOCK_CHILD" 2>/dev/null
+    wait "$LOCK_CHILD" 2>/dev/null
+    LOCK_CHILD=""
+}
+
+remote_has() {
+    remote_n "$(printf 'test -f %q' "$1")"
 }
 
 prep_cmd() {
@@ -521,22 +430,10 @@ for t in "$seed".t-?*; do
     [ -d "$t" ] && [ -O "$t" ] || continue
     grep -qxF -- "$id" "$t.run/id" 2>/dev/null || continue
     [ -n "$(find "$t.run/id" -mmin +1 2>/dev/null)" ] || continue
-    grep -qzxF -- "CLAWEE_CI_RUN_ID=$id" "$proc"/[0-9]*/environ 2>/dev/null && continue
+    grep -qzxF -- "CI_RUN_ID=$id" "$proc"/[0-9]*/environ 2>/dev/null && continue
     rm -rf -- "$t" "$t.run" "$t.deps" && echo "ci/run-tests.sh: removed the finished run tree $t (run $id) and its .run / .deps"
 done
 exit 0'
-}
-
-stop_runner() {
-    local attempt rc
-    for attempt in 1 2 3; do
-        rc=0
-        remote_n "$STOP_CMD" || rc=$?
-        [ "$rc" = 255 ] || return "$rc"
-        warn "$MACHINE refused the stop (attempt $attempt of 3)"
-        [ "$attempt" = 3 ] || sleep 10
-    done
-    return 1
 }
 
 remove_tree() {
@@ -551,10 +448,10 @@ remove_tree() {
 
 lock_failed() {
     case "$1" in
-        75) warn "the $CI_LOCK_PRODUCT lock was not acquired within ${SUITE_BOUND_S}s; ssh $MACHINE ci-lock status $CI_LOCK_PRODUCT names the holder"
+        75) warn "the $CI_LOCK_PRODUCT lock was not acquired within ${SUITE_BOUND_S}s; helmee ci lock status --box $MACHINE names the holder"
             return 75 ;;
-        2) warn "$CI_LOCK_PRODUCT is not provisioned on $MACHINE; the operator runs \`ci-lock install\`" ;;
-        *) warn "ci-lock exited $1 before the suite ran; its lines are in the log above" ;;
+        2) warn "$CI_LOCK_PRODUCT is not provisioned for $MACHINE on this Mac; run helmee ci lock install --box $MACHINE" ;;
+        *) warn "helmee ci lock exited $1 before the suite ran" ;;
     esac
     return 1
 }
@@ -566,7 +463,6 @@ remote_guard() {
 
 build_teardown_cmds() {
     local run_pattern="$REMOTE_PREFIX?*"
-    STOP_CMD="$(stop_runner_cmd)"
     PREP_CMD="$(prep_cmd)"
     REMOVE_CMD="$(printf 't=%q id=%q; %s' "$REMOTE_DIR" "$RUN_ID" "$EMPTY_ID_REFUSAL")$(remote_guard "$REMOTE_DIR" "$run_pattern")"
     REMOVE_CMD="$REMOVE_CMD"'case "$t" in *.t-"$id") ;; *) echo "ci/run-tests.sh: $t is not the tree of run $id" >&2; exit 5 ;; esac; rm -rf -- "$t" "$t.run" "$t.deps"'
@@ -574,11 +470,9 @@ build_teardown_cmds() {
     SEED_REFRESH_CMD="$SEED_REFRESH_CMD$(printf 't=%q seed=%q seeddeps=%q; ' "$REMOTE_DIR" "$SEED_DIR" "$SEED_DEPS_DIR")"'rsync -a --delete -- "$t/" "$seed/" || exit 1; [ ! -d "$t.deps" ] || rsync -a --delete -- "$t.deps/" "$seeddeps/"'
     GOWORK_WRITE_CMD="$(remote_guard "$REMOTE_DIR/go.work" "$run_pattern")$(printf 'cat > %q' "$REMOTE_DIR/go.work")"
     TREE_RSYNC_PATH="$(remote_guard "$REMOTE_DIR" "$run_pattern")rsync"
-    LAUNCH_CMD="$(printf 'run=%q id=%q project=%q session=%q; %s' "$RUN_DIR" "$RUN_ID" "$LOCK_PROJECT" "$LOCK_SESSION" "$EMPTY_ID_REFUSAL")"
-    LAUNCH_CMD="$LAUNCH_CMD$(remote_guard "$RUN_DIR" "$run_pattern")"$'\n'"locked='$LOCKED_RUN'$LAUNCH_BODY"
+    STAGE_CMD="$(printf 'run=%q id=%q; %s' "$RUN_DIR" "$RUN_ID" "$EMPTY_ID_REFUSAL")$(remote_guard "$RUN_DIR" "$run_pattern")"
+    STAGE_CMD="$STAGE_CMD"'rm -rf -- "$run" && mkdir -m 700 "$run" && echo "$id" > "$run/id" && cat > "$run/run.sh"'
     SUITE_SCRIPT="$(remote_suite)"
-    RUN_CHECK_CMD="$(printf 'cat %q %q; tail -5 %q; pg=$(cat %q); case "$pg" in ""|0*|*[!0-9]*|1) echo "no usable process group: [$pg]" ;; *) pgrep -ag "$pg" ;; esac; grep -lzxF CLAWEE_CI_RUN_ID=%q /proc/[0-9]*/environ' \
-        "$RUN_BASE.rc" "$RUN_DIR/lock_rc" "$RUN_BASE.log" "$RUN_BASE.pid" "$RUN_ID")"
 }
 
 fetch_artifacts() {
@@ -599,14 +493,6 @@ fetch_artifacts() {
     (cd "$ARTIFACTS_DIR" && wc -c test.json cover.out covered.txt | sed "s|^|$PROG:   |") 2>/dev/null || true
 }
 
-report_unstopped() {
-    warn "could not confirm the run on $MACHINE stopped. While any of its processes live they hold the $CI_LOCK_PRODUCT lock, and its tree is left in place."
-    warn "  run id:  $RUN_ID"
-    warn "  files:   $MACHINE:$RUN_DIR/{run.pid,run.log,run.rc,lock_rc}"
-    warn "  check what is left of the run:"
-    print_command "ssh $MACHINE '$RUN_CHECK_CMD'"
-}
-
 cleanup() {
     local rc=$?
     echo >/dev/null
@@ -614,12 +500,7 @@ cleanup() {
     trap '' INT TERM HUP PIPE
     trap - EXIT
     [ "$rc" != 141 ] || stdout_closed
-    [ -z "${FOLLOW_CHILD:-}" ] || kill "$FOLLOW_CHILD" 2>/dev/null
-    [ -z "${POLL_OUT:-}" ] || rm -f "$POLL_OUT"
-    if [ "${LAUNCHED:-0}" = 1 ] && ! stop_runner; then
-        report_unstopped
-        exit "$(( rc == 0 ? 1 : rc ))"
-    fi
+    stop_locked_run
     [ "$TREE_TOUCHED" = 0 ] || remove_tree
     exit "$rc"
 }
@@ -627,23 +508,17 @@ cleanup() {
 run_suite() {
     local rc=0
     sync_tree || return 1
-    LAUNCHED=1
-    if ! launch; then
-        warn "could not start the suite on $MACHINE"
-        FOLLOW_OUTCOME=unstarted
-        return 1
-    fi
-    say "started on $MACHINE (log $RUN_BASE.log)"
-    follow || rc=$?
-    if [ "$FOLLOW_OUTCOME" = lock ]; then
-        lock_failed "$LOCK_EXIT"
+    stage || { warn "could not stage the suite on $MACHINE"; return 1; }
+    say "run $RUN_ID on $MACHINE under helmee ci lock $CI_LOCK_PRODUCT --box $MACHINE"
+    locked_run || rc=$?
+    if [ "$rc" -ne 0 ] && ! remote_has "$RUN_DIR/started"; then
+        lock_failed "$rc"
         return
     fi
     [ "$rc" -eq 0 ] || rc=1
-    if [ "$FOLLOW_OUTCOME" = status ] && [ -n "$ARTIFACTS_DIR" ] && ! fetch_artifacts; then
-        [ "$rc" -ne 0 ] || rc=1
+    if [ -n "$ARTIFACTS_DIR" ] && remote_has "$RUN_BASE.rc" && ! fetch_artifacts; then
+        rc=1
     fi
-    [ "$FOLLOW_OUTCOME" = status ] || [ "$rc" -ne 0 ] || rc=1
     return "$rc"
 }
 
@@ -651,12 +526,9 @@ main() {
     local prep_out rc=0
     parse_args "$@"
     check_remote_dir
-    check_numeric_env
     plan_workspace || exit 2
     check_derived_paths
     build_teardown_cmds
-    POLL_OUT="$(mktemp "${TMPDIR:-/tmp}/ght-ci-poll.XXXXXX")" || { warn "could not create a temporary file"; exit 1; }
-    trap 'rm -f "$POLL_OUT"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
