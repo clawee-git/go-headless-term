@@ -2,6 +2,8 @@
 
 ## Tests
 
+The suite's needs are in `ci/ci.tsv` (`arch` and `needs`); the CI order lives in `Clawee/resources` `ci/pool.tsv`.
+
 The suite is **`ci/run-tests.sh [options] [pkg...]`**, and it runs on the shared CI machine
 (the overlay's `CI_MACHINE`, `masdetta-ci` by default), never on the workstation. Packages default to `./...` — the root module's three:
 `github.com/clawee-git/go-headless-term`, `internal/generate_width_table`, and `examples/basic`
