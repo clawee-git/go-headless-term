@@ -552,31 +552,9 @@ func clamp(val, min, max int) int {
 // effectiveRow returns the effective row considering origin mode.
 func (t *Terminal) effectiveRow(row int) int {
 	if t.modes&ModeOrigin != 0 {
-		return row + t.scrollTop
+		return clamp(row+t.scrollTop, t.scrollTop, t.scrollBottom-1)
 	}
-	return row
-}
-
-// scrollIfNeeded performs scrolling if cursor is outside scroll region.
-// In autoResize mode, grows the buffer instead of scrolling.
-func (t *Terminal) scrollIfNeeded() {
-	if t.cursor.Row >= t.scrollBottom {
-		if t.autoResize {
-			// Grow the buffer instead of scrolling
-			rowsToAdd := t.cursor.Row - t.scrollBottom + 1
-			t.activeBuffer.GrowRows(rowsToAdd)
-			t.rows = t.activeBuffer.Rows()
-			t.scrollBottom = t.rows
-		} else {
-			linesToScroll := t.cursor.Row - t.scrollBottom + 1
-			t.scrollActiveRegionUp(linesToScroll)
-			t.cursor.Row = t.scrollBottom - 1
-		}
-	} else if t.cursor.Row < t.scrollTop {
-		linesToScroll := t.scrollTop - t.cursor.Row
-		t.activeBuffer.ScrollDown(t.scrollTop, t.scrollBottom, linesToScroll)
-		t.cursor.Row = t.scrollTop
-	}
+	return clamp(row, 0, t.rows-1)
 }
 
 // SetPTYWriter sets the PTY writer at runtime.

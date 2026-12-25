@@ -574,8 +574,7 @@ func (t *Terminal) gotoInternal(row, col int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	row = t.effectiveRow(row)
-	t.cursor.Row = clamp(row, 0, t.rows-1)
+	t.cursor.Row = t.effectiveRow(row)
 	t.cursor.Col = clamp(col, 0, t.cols-1)
 }
 
@@ -608,8 +607,7 @@ func (t *Terminal) gotoLineInternal(row int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	row = t.effectiveRow(row)
-	t.cursor.Row = clamp(row, 0, t.rows-1)
+	t.cursor.Row = t.effectiveRow(row)
 }
 
 // HorizontalTabSet enables a tab stop at the current column.
@@ -686,13 +684,9 @@ func (t *Terminal) inputInternal(r rune) {
 		} else if t.modes&ModeLineWrap != 0 {
 			// Mark the current line as wrapped (not explicit newline)
 			t.markWidePad(width)
-			t.activeBuffer.SetWrapped(t.cursor.Row, true)
+			t.activeBuffer.SetWrapped(t.cursor.Row, !t.cursorStuckBelowRegion())
 			t.cursor.Col = 0
-			t.cursor.Row++
-			// Validate cursor row is within bounds before scrolling
-			if t.cursor.Row >= t.rows {
-				t.scrollIfNeeded()
-			}
+			t.cursorDownOrScroll()
 		} else {
 			// Can't fit wide character at end of line
 			if width == 2 {
@@ -757,7 +751,6 @@ func (t *Terminal) inputInternal(r rune) {
 		t.cursor.Col = t.cols - 1
 	}
 	if t.cursor.Row >= t.rows && !t.autoResize {
-		// scrollIfNeeded will handle this, but ensure we don't go beyond buffer
 		if t.cursor.Row >= t.activeBuffer.Rows() {
 			t.cursor.Row = t.activeBuffer.Rows() - 1
 		}
@@ -855,8 +848,7 @@ func (t *Terminal) lineFeedInternal() {
 		t.cursor.Col = 0
 	}
 
-	t.cursor.Row++
-	t.scrollIfNeeded()
+	t.cursorDownOrScroll()
 }
 
 // MoveBackward moves the cursor left n columns, stopping at column 0.
@@ -893,7 +885,6 @@ func (t *Terminal) moveBackwardTabsInternal(n int) {
 	}
 }
 
-// MoveDown moves the cursor down n rows, stopping at the last row.
 func (t *Terminal) MoveDown(n int) {
 	if t.middleware != nil && t.middleware.MoveDown != nil {
 		t.middleware.MoveDown(n, t.moveDownInternal)
@@ -906,7 +897,7 @@ func (t *Terminal) moveDownInternal(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.cursor.Row = clamp(t.cursor.Row+n, 0, t.rows-1)
+	t.cursor.Row = clamp(t.cursor.Row+n, 0, t.lowestRowBelowCursor())
 }
 
 // MoveDownCr moves the cursor down n rows and to column 0.
@@ -922,7 +913,7 @@ func (t *Terminal) moveDownCrInternal(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.cursor.Row = clamp(t.cursor.Row+n, 0, t.rows-1)
+	t.cursor.Row = clamp(t.cursor.Row+n, 0, t.lowestRowBelowCursor())
 	t.cursor.Col = 0
 }
 
@@ -960,7 +951,6 @@ func (t *Terminal) moveForwardTabsInternal(n int) {
 	}
 }
 
-// MoveUp moves the cursor up n rows, stopping at row 0.
 func (t *Terminal) MoveUp(n int) {
 	if t.middleware != nil && t.middleware.MoveUp != nil {
 		t.middleware.MoveUp(n, t.moveUpInternal)
@@ -973,7 +963,7 @@ func (t *Terminal) moveUpInternal(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.cursor.Row = clamp(t.cursor.Row-n, 0, t.rows-1)
+	t.cursor.Row = clamp(t.cursor.Row-n, t.highestRowAboveCursor(), t.rows-1)
 }
 
 // MoveUpCr moves the cursor up n rows and to column 0.
@@ -989,7 +979,7 @@ func (t *Terminal) moveUpCrInternal(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.cursor.Row = clamp(t.cursor.Row-n, 0, t.rows-1)
+	t.cursor.Row = clamp(t.cursor.Row-n, t.highestRowAboveCursor(), t.rows-1)
 	t.cursor.Col = 0
 }
 
@@ -1556,17 +1546,15 @@ func (t *Terminal) setScrollingRegionInternal(top, bottom int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	// Convert from 1-based to 0-based
 	top--
-	bottom--
 
 	if top < 0 {
 		top = 0
 	}
-	if bottom <= 0 || bottom > t.rows {
+	if bottom <= 1 || bottom > t.rows {
 		bottom = t.rows
 	}
-	if top >= bottom {
+	if bottom-top < min(2, t.rows) {
 		return
 	}
 
