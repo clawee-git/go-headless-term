@@ -552,33 +552,9 @@ func clamp(val, min, max int) int {
 // effectiveRow returns the effective row considering origin mode.
 func (t *Terminal) effectiveRow(row int) int {
 	if t.modes&ModeOrigin != 0 {
-		return row + t.scrollTop
+		return clamp(row+t.scrollTop, t.scrollTop, t.scrollBottom-1)
 	}
-	return row
-}
-
-func (t *Terminal) cursorDownOrScroll() {
-	regionReachesLastRow := t.scrollBottom == t.rows
-	if t.cursor.Row == t.scrollBottom-1 && !(t.autoResize && regionReachesLastRow) {
-		t.scrollActiveRegionUp(1)
-		return
-	}
-	if t.cursor.Row >= t.rows-1 && !t.autoResize {
-		return
-	}
-
-	t.cursor.Row++
-	if t.cursor.Row >= t.rows {
-		t.activeBuffer.GrowRows(t.cursor.Row - t.rows + 1)
-		t.rows = t.activeBuffer.Rows()
-		if regionReachesLastRow {
-			t.scrollBottom = t.rows
-		}
-	}
-}
-
-func (t *Terminal) cursorStuckBelowRegion() bool {
-	return t.cursor.Row >= t.rows-1 && t.cursor.Row >= t.scrollBottom
+	return clamp(row, 0, t.rows-1)
 }
 
 // SetPTYWriter sets the PTY writer at runtime.

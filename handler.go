@@ -574,8 +574,7 @@ func (t *Terminal) gotoInternal(row, col int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	row = t.effectiveRow(row)
-	t.cursor.Row = clamp(row, 0, t.rows-1)
+	t.cursor.Row = t.effectiveRow(row)
 	t.cursor.Col = clamp(col, 0, t.cols-1)
 }
 
@@ -608,8 +607,7 @@ func (t *Terminal) gotoLineInternal(row int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	row = t.effectiveRow(row)
-	t.cursor.Row = clamp(row, 0, t.rows-1)
+	t.cursor.Row = t.effectiveRow(row)
 }
 
 // HorizontalTabSet enables a tab stop at the current column.
@@ -900,7 +898,7 @@ func (t *Terminal) moveDownInternal(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.cursor.Row = clamp(t.cursor.Row+n, 0, t.rows-1)
+	t.cursor.Row = clamp(t.cursor.Row+n, 0, t.lowestRowBelowCursor())
 }
 
 // MoveDownCr moves the cursor down n rows and to column 0.
@@ -916,7 +914,7 @@ func (t *Terminal) moveDownCrInternal(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.cursor.Row = clamp(t.cursor.Row+n, 0, t.rows-1)
+	t.cursor.Row = clamp(t.cursor.Row+n, 0, t.lowestRowBelowCursor())
 	t.cursor.Col = 0
 }
 
@@ -967,7 +965,7 @@ func (t *Terminal) moveUpInternal(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.cursor.Row = clamp(t.cursor.Row-n, 0, t.rows-1)
+	t.cursor.Row = clamp(t.cursor.Row-n, t.highestRowAboveCursor(), t.rows-1)
 }
 
 // MoveUpCr moves the cursor up n rows and to column 0.
@@ -983,7 +981,7 @@ func (t *Terminal) moveUpCrInternal(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.cursor.Row = clamp(t.cursor.Row-n, 0, t.rows-1)
+	t.cursor.Row = clamp(t.cursor.Row-n, t.highestRowAboveCursor(), t.rows-1)
 	t.cursor.Col = 0
 }
 
