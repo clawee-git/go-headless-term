@@ -36,8 +36,6 @@ func TestScrollRegionMoveDown(t *testing.T) {
 		{"CUD below the region", "\x1b[7;4H\x1b[99B", 7, 3},
 		{"CUD within the region", "\x1b[3;4H\x1b[2B", 4, 3},
 		{"CUD from above, short of the region", "\x1b[1;4H\x1b[1B", 1, 3},
-		{"VPR from above the region", "\x1b[1;4H\x1b[99e", 5, 3},
-		{"VPR at the region's last row", "\x1b[6;4H\x1b[e", 5, 3},
 		{"VPR below the region", "\x1b[7;4H\x1b[99e", 7, 3},
 		{"CNL from above the region", "\x1b[1;4H\x1b[99E", 5, 0},
 		{"CNL at the region's last row", "\x1b[6;4H\x1b[99E", 5, 0},

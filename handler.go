@@ -885,7 +885,7 @@ func (t *Terminal) moveBackwardTabsInternal(n int) {
 	}
 }
 
-// MoveDown moves the cursor down n rows, stopping at the last row.
+// MoveDown moves the cursor down n rows.
 func (t *Terminal) MoveDown(n int) {
 	if t.middleware != nil && t.middleware.MoveDown != nil {
 		t.middleware.MoveDown(n, t.moveDownInternal)
@@ -952,7 +952,7 @@ func (t *Terminal) moveForwardTabsInternal(n int) {
 	}
 }
 
-// MoveUp moves the cursor up n rows, stopping at row 0.
+// MoveUp moves the cursor up n rows.
 func (t *Terminal) MoveUp(n int) {
 	if t.middleware != nil && t.middleware.MoveUp != nil {
 		t.middleware.MoveUp(n, t.moveUpInternal)
