@@ -753,7 +753,6 @@ func (t *Terminal) inputInternal(r rune) {
 		t.cursor.Col = t.cols - 1
 	}
 	if t.cursor.Row >= t.rows && !t.autoResize {
-		// cursorDownOrScroll will handle this, but ensure we don't go beyond buffer
 		if t.cursor.Row >= t.activeBuffer.Rows() {
 			t.cursor.Row = t.activeBuffer.Rows() - 1
 		}
@@ -1551,7 +1550,6 @@ func (t *Terminal) setScrollingRegionInternal(top, bottom int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	// Convert from 1-based to 0-based; the inclusive bottom is the exclusive bound as is
 	top--
 
 	if top < 0 {
