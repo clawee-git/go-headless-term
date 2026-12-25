@@ -686,13 +686,9 @@ func (t *Terminal) inputInternal(r rune) {
 		} else if t.modes&ModeLineWrap != 0 {
 			// Mark the current line as wrapped (not explicit newline)
 			t.markWidePad(width)
-			t.activeBuffer.SetWrapped(t.cursor.Row, true)
+			t.activeBuffer.SetWrapped(t.cursor.Row, !t.cursorStuckBelowRegion())
 			t.cursor.Col = 0
-			t.cursor.Row++
-			// Validate cursor row is within bounds before scrolling
-			if t.cursor.Row >= t.rows {
-				t.scrollIfNeeded()
-			}
+			t.cursorDownOrScroll()
 		} else {
 			// Can't fit wide character at end of line
 			if width == 2 {
@@ -757,7 +753,7 @@ func (t *Terminal) inputInternal(r rune) {
 		t.cursor.Col = t.cols - 1
 	}
 	if t.cursor.Row >= t.rows && !t.autoResize {
-		// scrollIfNeeded will handle this, but ensure we don't go beyond buffer
+		// cursorDownOrScroll will handle this, but ensure we don't go beyond buffer
 		if t.cursor.Row >= t.activeBuffer.Rows() {
 			t.cursor.Row = t.activeBuffer.Rows() - 1
 		}
@@ -855,8 +851,7 @@ func (t *Terminal) lineFeedInternal() {
 		t.cursor.Col = 0
 	}
 
-	t.cursor.Row++
-	t.scrollIfNeeded()
+	t.cursorDownOrScroll()
 }
 
 // MoveBackward moves the cursor left n columns, stopping at column 0.
@@ -1556,17 +1551,16 @@ func (t *Terminal) setScrollingRegionInternal(top, bottom int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	// Convert from 1-based to 0-based
+	// Convert from 1-based to 0-based; the inclusive bottom is the exclusive bound as is
 	top--
-	bottom--
 
 	if top < 0 {
 		top = 0
 	}
-	if bottom <= 0 || bottom > t.rows {
+	if bottom <= 1 || bottom > t.rows {
 		bottom = t.rows
 	}
-	if top >= bottom {
+	if bottom-top < min(2, t.rows) {
 		return
 	}
 

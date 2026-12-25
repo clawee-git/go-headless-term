@@ -557,26 +557,28 @@ func (t *Terminal) effectiveRow(row int) int {
 	return row
 }
 
-// scrollIfNeeded performs scrolling if cursor is outside scroll region.
-// In autoResize mode, grows the buffer instead of scrolling.
-func (t *Terminal) scrollIfNeeded() {
-	if t.cursor.Row >= t.scrollBottom {
-		if t.autoResize {
-			// Grow the buffer instead of scrolling
-			rowsToAdd := t.cursor.Row - t.scrollBottom + 1
-			t.activeBuffer.GrowRows(rowsToAdd)
-			t.rows = t.activeBuffer.Rows()
-			t.scrollBottom = t.rows
-		} else {
-			linesToScroll := t.cursor.Row - t.scrollBottom + 1
-			t.scrollActiveRegionUp(linesToScroll)
-			t.cursor.Row = t.scrollBottom - 1
-		}
-	} else if t.cursor.Row < t.scrollTop {
-		linesToScroll := t.scrollTop - t.cursor.Row
-		t.activeBuffer.ScrollDown(t.scrollTop, t.scrollBottom, linesToScroll)
-		t.cursor.Row = t.scrollTop
+func (t *Terminal) cursorDownOrScroll() {
+	regionReachesLastRow := t.scrollBottom == t.rows
+	if t.cursor.Row == t.scrollBottom-1 && !(t.autoResize && regionReachesLastRow) {
+		t.scrollActiveRegionUp(1)
+		return
 	}
+	if t.cursor.Row >= t.rows-1 && !t.autoResize {
+		return
+	}
+
+	t.cursor.Row++
+	if t.cursor.Row >= t.rows {
+		t.activeBuffer.GrowRows(t.cursor.Row - t.rows + 1)
+		t.rows = t.activeBuffer.Rows()
+		if regionReachesLastRow {
+			t.scrollBottom = t.rows
+		}
+	}
+}
+
+func (t *Terminal) cursorStuckBelowRegion() bool {
+	return t.cursor.Row >= t.rows-1 && t.cursor.Row >= t.scrollBottom
 }
 
 // SetPTYWriter sets the PTY writer at runtime.
